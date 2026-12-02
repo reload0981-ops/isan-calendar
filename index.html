@@ -466,6 +466,8 @@ S.fmtOn = Object.assign(S.fmtOn, store.get("fmtOn",{}));
 S.hidePosted = store.get("hidePosted",true);
 S.hideDues = store.get("hideDues",true);
 S.kRate = store.get("kRate",false);
+/* ตัวเทียบเดือนก่อนในหน้า KPI: on เปิดปิด, mode auto = วันที่ 1 ถึงวันนี้ (เฉพาะเดือนปัจจุบัน) full = ทั้งเดือน custom = ช่วงวันที่ from ถึง to */
+S.kCmp = Object.assign({on:true,mode:"auto",from:1,to:31}, store.get("kCmp",{}));
 
 /* ---------- utils ---------- */
 const $ = s => document.querySelector(s);
@@ -964,10 +966,17 @@ const ymOf = d => d.getFullYear()+"-"+pad(d.getMonth()+1);
 const fmtN = (n,dg) => n==null||!isFinite(n) ? "–" : Number(n).toLocaleString("th-TH",{maximumFractionDigits:dg??0,minimumFractionDigits:dg??0});
 const median = a => { if(!a.length) return null; const s=[...a].sort((x,y)=>x-y), m=s.length>>1; return s.length%2?s[m]:(s[m-1]+s[m])/2; };
 
-/* maxDay: นับเฉพาะโพสต์ที่วันโพสต์ไม่เกินวันที่นี้ของเดือน (ใช้เทียบเดือนก่อนในกรอบวันเดียวกัน) */
-function kAgg(ym, ownerId, maxDay){
+/* win {from,to}: นับเฉพาะโพสต์ที่วันโพสต์อยู่ในช่วงวันที่นี้ของเดือน (ใช้เทียบเดือนก่อนในกรอบวันเดียวกัน) */
+function kWin(ym){
+  const c=S.kCmp;
+  if(c.mode==="custom"){ const f=Math.min(31,Math.max(1,+c.from||1)), t=Math.min(31,Math.max(f,+c.to||31)); return {from:f,to:t,custom:true}; }
+  if(c.mode==="auto"){ const now=new Date(); return ymOf(now)===ym ? {from:1,to:now.getDate()} : null; }
+  return null;
+}
+const kWinLab = w => w ? (w.from===w.to ? w.from : w.from+"-"+w.to)+" " : "";
+function kAgg(ym, ownerId, win){
   const doc=S.kpi[ym]||null, fol=S.kfol[ym]||{}, fx=doc&&doc.fx&&doc.fx.rate;
-  const items=[...S.items.values()].filter(it=>it.posted && safeUrl(it.postUrl) && (it.postDate||"").slice(0,7)===ym && (!maxDay || +(it.postDate||"").slice(8,10)<=maxDay) && S.fmtOn[it.format] && (!ownerId || it.owner===ownerId || it.owner===TEAM))
+  const items=[...S.items.values()].filter(it=>it.posted && safeUrl(it.postUrl) && (it.postDate||"").slice(0,7)===ym && (!win || (+(it.postDate||"").slice(8,10)>=win.from && +(it.postDate||"").slice(8,10)<=win.to)) && S.fmtOn[it.format] && (!ownerId || it.owner===ownerId || it.owner===TEAM))
     .sort((a,b)=>(a.postDate||"").localeCompare(b.postDate||""));
   const a={posts:items.length, viewers:0, reactions:0, comments:0, shares:0, follows:0, usd:0, withData:0, folKnown:0, folViewers:0, list:[], viewerList:[]};
   for(const it of items){
@@ -981,7 +990,7 @@ function kAgg(ym, ownerId, maxDay){
     a.viewerList.push(m.viewers||0);
   }
   a.revenue = fx ? a.usd*fx : null;
-  if(!ownerId){ a.follows = !maxDay && doc&&doc.pageFollows!=null ? doc.pageFollows : null; a.folKnown=a.posts; a.folViewers=a.viewers; }
+  if(!ownerId){ a.follows = !win && doc&&doc.pageFollows!=null ? doc.pageFollows : null; a.folKnown=a.posts; a.folViewers=a.viewers; }
   else if(!a.folKnown) a.follows=null;
   return a;
 }
@@ -1018,18 +1027,19 @@ function kTgt(tg, k){
 }
 function kBox(title, ownerId, ym, prevYm, isTeam){
   /* เดือนปัจจุบัน: เทียบกับเดือนก่อนเฉพาะวันที่ 1 ถึงวันนี้ เดือนที่จบแล้วเทียบทั้งเดือน */
-  const now=new Date(), cut= ymOf(now)===ym ? now.getDate() : 0;
-  const prevLab=(cut? (cut>1? "1-"+cut+" " : "1 ") : "")+TH_MON_S[+prevYm.slice(5)-1];
-  const a=kAgg(ym,ownerId), p=kAgg(prevYm,ownerId,cut);
+  /* เลือกช่วงเอง: ตัวเลขหลักยังเป็นทั้งเดือน ส่วนเปอร์เซ็นต์เทียบคิดจากช่วงวันเดียวกันของสองเดือน */
+  const cmpOn=S.kCmp.on, win=kWin(ym), cut=!!win;
+  const prevLab=kWinLab(win)+TH_MON_S[+prevYm.slice(5)-1];
+  const a=kAgg(ym,ownerId), ac= win&&win.custom ? kAgg(ym,ownerId,win) : a, p=kAgg(prevYm,ownerId,win);
   const tdoc=S.ktg[ym]||{}; const tg=isTeam? (tdoc.team||{}) : ((tdoc.people||{})[ownerId]||{});
   const rows=h("div",{class:"k-rows"});
   for(const m of KM){
     if(m.rateOnly && !S.kRate) continue;
-    const v=kVal(a,m.k), pv=p.posts? kVal(p,m.k) : null;
+    const v=kVal(a,m.k), cv= ac===a ? v : kVal(ac,m.k), pv=p.posts? kVal(p,m.k) : null;
     let delta;
-    if(pv==null || v==null || a.posts===0) delta=h("span",{class:"k-delta none"},"");
+    if(!cmpOn || pv==null || cv==null || ac.posts===0) delta=h("span",{class:"k-delta none"},"");
     else if(pv===0) delta=h("span",{class:"k-delta none"},(cut?prevLab:"เดือนก่อน")+" 0");
-    else { const d=(v-pv)/pv*100; delta=h("span",{class:"k-delta "+(d>=0?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก "+prevLab); }
+    else { const d=(cv-pv)/pv*100; delta=h("span",{class:"k-delta "+(d>=0?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก "+prevLab); }
     let extra=null, bar=null;
     const t=kTgt(tg,m.k);
     if(t){
@@ -1048,7 +1058,7 @@ function kBox(title, ownerId, ym, prevYm, isTeam){
   }
   const key=(ownerId||"team")+ym, open=S.kOpen.has(key);
   const box=h("section",{class:"kbox"+(isTeam?" team":"")+(open&&a.posts?" open":""),"aria-label":title},
-    h("div",{class:"k-head"},h("h3",null,title),h("span",{class:"k-sub"},a.posts+" โพสต์"+(a.posts&&a.withData<a.posts?", มียอด "+a.withData:"")+(a.posts&&!p.posts?", ไม่มีโพสต์ "+prevLab+" ให้เทียบ":""))),
+    h("div",{class:"k-head"},h("h3",null,title),h("span",{class:"k-sub"},a.posts+" โพสต์"+(a.posts&&a.withData<a.posts?", มียอด "+a.withData:"")+(cmpOn&&a.posts&&!p.posts?", ไม่มีโพสต์ "+prevLab+" ให้เทียบ":""))),
     rows);
   if(a.posts){
     box.append(h("div",null,h("button",{class:"btn",type:"button","aria-expanded":String(open),onclick:()=>{ open?S.kOpen.delete(key):S.kOpen.add(key); render(); }},open?"ซ่อนรายโพสต์":"ดูโพสต์")));
@@ -1127,13 +1137,13 @@ function kAdsBox(ym, prevYm){
   for(const m of KA){
     const v=kAdsVal(t,m.k), pv=kAdsVal(p,m.k);
     let delta=null;
-    if(v!=null && pv!=null && pv!==0){ const d=(v-pv)/pv*100, good=m.k==="cpf"? d<=0 : d>=0;
-      delta=h("span",{class:"k-delta "+(good?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก"+TH_MON_S[+prevYm.slice(5)-1]); }
+    if(S.kCmp.on && v!=null && pv!=null && pv!==0){ const d=(v-pv)/pv*100, good=m.k==="cpf"? d<=0 : d>=0;
+      delta=h("span",{class:"k-delta "+(good?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก "+TH_MON_S[+prevYm.slice(5)-1]+(kWin(ym)?" ทั้งเดือน":"")); }
     const lab = S.kRate && !["clips","reach","cpf"].includes(m.k) ? m.l+" ต่อคนเห็น 1,000" : m.l;
     rows.append(h("div",{class:"k-row"},h("span",{class:"lab"},lab),h("span",{class:"val"},kAdsFmt(m.k,v)), delta? h("div",{class:"info"},delta):null));
   }
   const key="ads"+ym, open=S.kOpen.has(key), cams=Object.entries((doc&&doc.ads&&doc.ads.campaigns)||{});
-  const sub = !doc ? "ยังไม่มียอด" : !doc.ads ? "ดึงยอดแอดไม่ได้" : !t ? "เดือนนี้ไม่มีแคมเปญ" : cams.length+" แคมเปญ"+(p?"":", ไม่มีแอด "+TH_MON_S[+prevYm.slice(5)-1]+" ให้เทียบ");
+  const sub = !doc ? "ยังไม่มียอด" : !doc.ads ? "ดึงยอดแอดไม่ได้" : !t ? "เดือนนี้ไม่มีแคมเปญ" : cams.length+" แคมเปญ"+(p||!S.kCmp.on?"":", ไม่มีแอด "+TH_MON_S[+prevYm.slice(5)-1]+" ให้เทียบ");
   const box=h("section",{class:"kbox team"+(open&&cams.length?" open":""),"aria-label":"แคมเปญ"},
     h("div",{class:"k-head"},h("h3",null,"แคมเปญ"),h("span",{class:"k-sub"},sub)), rows);
   if(cams.length){
@@ -1186,7 +1196,19 @@ function renderKpi(main){
     h("button",{type:"button","aria-pressed":String(!S.kRate),onclick:()=>{S.kRate=false;store.set("kRate",false);render();}},"ยอดรวม"),
     h("button",{type:"button","aria-pressed":String(S.kRate),onclick:()=>{S.kRate=true;store.set("kRate",true);render();}},"ต่อผู้ชม 1,000"));
   const isEditor=S.me && S.me===S.editorId && !S.readOnly && S.db;
-  main.append(h("div",{class:"kpi-bar"},h("span",{class:"note"},note),seg,
+  const c=S.kCmp, setCmp=o=>{ Object.assign(S.kCmp,o); store.set("kCmp",S.kCmp); render(); };
+  const cmp=h("div",{class:"k-sort"},
+    h("button",{class:"btn",type:"button","aria-pressed":String(c.on),title:"เปิดหรือปิดเปอร์เซ็นต์เทียบเดือนก่อน",onclick:()=>setCmp({on:!c.on})},"เทียบเดือนก่อน: "+(c.on?"เปิด":"ปิด")));
+  if(c.on){
+    const sel=h("select",{"aria-label":"ช่วงที่เทียบ",onchange:e=>setCmp({mode:e.target.value})},
+      h("option",{value:"auto"},"วันที่ 1 ถึงวันนี้"),h("option",{value:"full"},"ทั้งเดือน"),h("option",{value:"custom"},"เลือกช่วงเอง"));
+    sel.value=c.mode; cmp.append(sel);
+    if(c.mode==="custom"){
+      const num=(k,lab)=>h("input",{type:"number",min:"1",max:"31",value:String(c[k]),"aria-label":lab,style:"width:4.2em",onchange:e=>{ const n=Math.min(31,Math.max(1,parseInt(e.target.value,10)||1)); setCmp(k==="from"? {from:n,to:Math.max(n,c.to)} : {to:n,from:Math.min(n,c.from)}); }});
+      cmp.append(h("span",null,"วันที่"),num("from","จากวันที่"),h("span",null,"ถึง"),num("to","ถึงวันที่"));
+    }
+  }
+  main.append(h("div",{class:"kpi-bar"},h("span",{class:"note"},note),seg,cmp,
     isEditor? h("button",{class:"btn",type:"button",onclick:()=>openTargets(ym)},"ตั้งเป้า "+TH_MON_S[S.month.getMonth()]) : null));
   const grid=h("div",{class:"kpi-grid"});
   grid.append(kBox("ทั้งทีม",null,ym,prevYm,true));
