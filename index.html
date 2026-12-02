@@ -964,9 +964,10 @@ const ymOf = d => d.getFullYear()+"-"+pad(d.getMonth()+1);
 const fmtN = (n,dg) => n==null||!isFinite(n) ? "–" : Number(n).toLocaleString("th-TH",{maximumFractionDigits:dg??0,minimumFractionDigits:dg??0});
 const median = a => { if(!a.length) return null; const s=[...a].sort((x,y)=>x-y), m=s.length>>1; return s.length%2?s[m]:(s[m-1]+s[m])/2; };
 
-function kAgg(ym, ownerId){
+/* maxDay: นับเฉพาะโพสต์ที่วันโพสต์ไม่เกินวันที่นี้ของเดือน (ใช้เทียบเดือนก่อนในกรอบวันเดียวกัน) */
+function kAgg(ym, ownerId, maxDay){
   const doc=S.kpi[ym]||null, fol=S.kfol[ym]||{}, fx=doc&&doc.fx&&doc.fx.rate;
-  const items=[...S.items.values()].filter(it=>it.posted && safeUrl(it.postUrl) && (it.postDate||"").slice(0,7)===ym && S.fmtOn[it.format] && (!ownerId || it.owner===ownerId || it.owner===TEAM))
+  const items=[...S.items.values()].filter(it=>it.posted && safeUrl(it.postUrl) && (it.postDate||"").slice(0,7)===ym && (!maxDay || +(it.postDate||"").slice(8,10)<=maxDay) && S.fmtOn[it.format] && (!ownerId || it.owner===ownerId || it.owner===TEAM))
     .sort((a,b)=>(a.postDate||"").localeCompare(b.postDate||""));
   const a={posts:items.length, viewers:0, reactions:0, comments:0, shares:0, follows:0, usd:0, withData:0, folKnown:0, folViewers:0, list:[], viewerList:[]};
   for(const it of items){
@@ -980,7 +981,7 @@ function kAgg(ym, ownerId){
     a.viewerList.push(m.viewers||0);
   }
   a.revenue = fx ? a.usd*fx : null;
-  if(!ownerId){ a.follows = doc&&doc.pageFollows!=null ? doc.pageFollows : null; a.folKnown=a.posts; a.folViewers=a.viewers; }
+  if(!ownerId){ a.follows = !maxDay && doc&&doc.pageFollows!=null ? doc.pageFollows : null; a.folKnown=a.posts; a.folViewers=a.viewers; }
   else if(!a.folKnown) a.follows=null;
   return a;
 }
@@ -1016,7 +1017,10 @@ function kTgt(tg, k){
   return (KM.find(x=>x.k===k)||{}).tgt ? tg[k] : null;
 }
 function kBox(title, ownerId, ym, prevYm, isTeam){
-  const a=kAgg(ym,ownerId), p=kAgg(prevYm,ownerId);
+  /* เดือนปัจจุบัน: เทียบกับเดือนก่อนเฉพาะวันที่ 1 ถึงวันนี้ เดือนที่จบแล้วเทียบทั้งเดือน */
+  const now=new Date(), cut= ymOf(now)===ym ? now.getDate() : 0;
+  const prevLab=(cut? (cut>1? "1-"+cut+" " : "1 ") : "")+TH_MON_S[+prevYm.slice(5)-1];
+  const a=kAgg(ym,ownerId), p=kAgg(prevYm,ownerId,cut);
   const tdoc=S.ktg[ym]||{}; const tg=isTeam? (tdoc.team||{}) : ((tdoc.people||{})[ownerId]||{});
   const rows=h("div",{class:"k-rows"});
   for(const m of KM){
@@ -1024,8 +1028,8 @@ function kBox(title, ownerId, ym, prevYm, isTeam){
     const v=kVal(a,m.k), pv=p.posts? kVal(p,m.k) : null;
     let delta;
     if(pv==null || v==null || a.posts===0) delta=h("span",{class:"k-delta none"},"");
-    else if(pv===0) delta=h("span",{class:"k-delta none"},"เดือนก่อน 0");
-    else { const d=(v-pv)/pv*100; delta=h("span",{class:"k-delta "+(d>=0?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก"+TH_MON_S[+prevYm.slice(5)-1]); }
+    else if(pv===0) delta=h("span",{class:"k-delta none"},(cut?prevLab:"เดือนก่อน")+" 0");
+    else { const d=(v-pv)/pv*100; delta=h("span",{class:"k-delta "+(d>=0?"up":"down")},(d>=0?"▲":"▼")+fmtN(Math.abs(d))+"% จาก "+prevLab); }
     let extra=null, bar=null;
     const t=kTgt(tg,m.k);
     if(t){
@@ -1044,7 +1048,7 @@ function kBox(title, ownerId, ym, prevYm, isTeam){
   }
   const key=(ownerId||"team")+ym, open=S.kOpen.has(key);
   const box=h("section",{class:"kbox"+(isTeam?" team":"")+(open&&a.posts?" open":""),"aria-label":title},
-    h("div",{class:"k-head"},h("h3",null,title),h("span",{class:"k-sub"},a.posts+" โพสต์"+(a.posts&&a.withData<a.posts?", มียอด "+a.withData:"")+(a.posts&&!p.posts?", ไม่มีโพสต์ "+TH_MON_S[+prevYm.slice(5)-1]+" ให้เทียบ":""))),
+    h("div",{class:"k-head"},h("h3",null,title),h("span",{class:"k-sub"},a.posts+" โพสต์"+(a.posts&&a.withData<a.posts?", มียอด "+a.withData:"")+(a.posts&&!p.posts?", ไม่มีโพสต์ "+prevLab+" ให้เทียบ":""))),
     rows);
   if(a.posts){
     box.append(h("div",null,h("button",{class:"btn",type:"button","aria-expanded":String(open),onclick:()=>{ open?S.kOpen.delete(key):S.kOpen.add(key); render(); }},open?"ซ่อนรายโพสต์":"ดูโพสต์")));
